@@ -16,10 +16,12 @@ import {
   deleteTransactionAtomic,
   ensureCloudSeededIfEmpty,
   fetchAdminOwnerStatus,
+  fetchDecryptedAdminPin,
   mapAuthErrorMessage,
   seedFullCloudState,
   signOutAdmin,
   subscribeToCloudLedger,
+  updateAdminBiometricStatus,
   updateAdminCredentials,
   type SyncStatus,
 } from '../services/firestoreLedger';
@@ -149,6 +151,7 @@ export function useShopLedger() {
   const pendingBySourceRef = useRef<Record<string, boolean>>({});
   const [hasPendingSnapshots, setHasPendingSnapshots] = useState(false);
   const [isPinLocked, setIsPinLocked] = useState(false);
+  const [ownerPin, setOwnerPin] = useState<string | null>(null);
   const settingsRef = useRef<ShopSettings>(state.settings);
   useEffect(() => {
     settingsRef.current = state.settings;
@@ -203,10 +206,30 @@ export function useShopLedger() {
       setAuthReady(true);
       if (!firebaseUser) {
         setCloudLoading(false);
+        setOwnerPin(null);
       }
     });
     return () => unsubAuth();
   }, []);
+
+  // Load owner's encrypted 8-digit PIN from owner-only Firestore vault for Settings show/hide
+  useEffect(() => {
+    if (!user || !adminOwner?.isSetupComplete || user.uid !== adminOwner.uid) {
+      if (!isAutostartPreview) {
+        setOwnerPin(null);
+      }
+      return;
+    }
+    let cancelled = false;
+    void fetchDecryptedAdminPin(user.uid).then((pin) => {
+      if (!cancelled) {
+        setOwnerPin(pin);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, adminOwner?.isSetupComplete, adminOwner?.uid, isAutostartPreview]);
 
   useEffect(() => {
     if (!user || !adminOwner?.isSetupComplete) {
@@ -1614,6 +1637,7 @@ export function useShopLedger() {
           newPhone: params.newPhone,
           newPin: params.newPin,
         });
+        setOwnerPin(result.activePin);
         setAdminOwner((prev) =>
           prev
             ? {
@@ -1633,8 +1657,23 @@ export function useShopLedger() {
     [user]
   );
 
+  const setAdminBiometricStatus = useCallback(async (enabled: boolean) => {
+    if (!user) return;
+    const res = await updateAdminBiometricStatus(enabled);
+    setAdminOwner((prev) =>
+      prev
+        ? {
+            ...prev,
+            biometricEnabled: res.biometricEnabled,
+            biometricUpdatedAt: res.biometricUpdatedAt,
+          }
+        : prev
+    );
+  }, [user]);
+
   const logout = useCallback(async () => {
     setIsPinLocked(false);
+    setOwnerPin(null);
     await signOutAdmin();
   }, []);
 
@@ -1762,6 +1801,9 @@ export function useShopLedger() {
     refreshAdminOwner,
     handleSetupComplete,
     updateAdminSecurity,
+    ownerPin,
+    setOwnerPin,
+    setAdminBiometricStatus,
     isAuthenticated,
     isPinLocked,
     cloudLoading,

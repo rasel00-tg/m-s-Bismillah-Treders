@@ -1,10 +1,15 @@
 import { useState, type FormEvent } from 'react';
-import { Eye, EyeOff, KeyRound, Lock, UserCheck } from 'lucide-react';
+import { Eye, EyeOff, Fingerprint, KeyRound, Lock, UserCheck } from 'lucide-react';
 import { SHOP_BRAND_NAME } from '../utils/defaults';
 import {
   isValidEightDigitPin,
   type AdminOwnerRecord,
 } from '../utils/adminAuth';
+import {
+  FINGERPRINT_NOT_SETUP_MESSAGE,
+  hasDeviceFingerprintSetup,
+  verifyFingerprintAndGetCredentials,
+} from '../utils/biometricAuth';
 import {
   loginAdminWithIdentifier,
   mapAuthErrorMessage,
@@ -20,6 +25,7 @@ export function AdminLoginScreen({ adminOwner }: AdminLoginScreenProps) {
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [bioLoading, setBioLoading] = useState(false);
   const [resetLoading, setResetLoading] = useState(false);
   const [error, setError] = useState('');
   const [resetMsg, setResetMsg] = useState('');
@@ -64,6 +70,30 @@ export function AdminLoginScreen({ adminOwner }: AdminLoginScreenProps) {
       setError(mapAuthErrorMessage(err));
     } finally {
       setResetLoading(false);
+    }
+  };
+
+  const handleFingerprintLogin = async () => {
+    setError('');
+    setResetMsg('');
+    setBioLoading(true);
+    try {
+      const configured = await hasDeviceFingerprintSetup(adminOwner.uid);
+      if (!configured) {
+        setError(FINGERPRINT_NOT_SETUP_MESSAGE);
+        return;
+      }
+
+      const creds = await verifyFingerprintAndGetCredentials();
+      await loginAdminWithIdentifier({
+        identifier: creds.email,
+        pin: creds.pin,
+        owner: adminOwner,
+      });
+    } catch (err) {
+      setError(mapAuthErrorMessage(err));
+    } finally {
+      setBioLoading(false);
     }
   };
 
@@ -156,10 +186,22 @@ export function AdminLoginScreen({ adminOwner }: AdminLoginScreenProps) {
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || bioLoading}
             className="w-full h-11 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold rounded-xl transition-colors cursor-pointer disabled:opacity-50"
           >
             {loading ? 'যাচাই করা হচ্ছে...' : 'লগইন করুন'}
+          </button>
+
+          <button
+            type="button"
+            disabled={loading || bioLoading}
+            onClick={() => void handleFingerprintLogin()}
+            className="w-full h-11 inline-flex items-center justify-center gap-2 bg-linear-to-r from-teal-50 to-emerald-50 hover:from-teal-100 hover:to-emerald-100 border border-emerald-300 text-emerald-900 text-sm font-semibold rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <Fingerprint className="w-5 h-5 text-emerald-700 shrink-0" />
+            <span>
+              {bioLoading ? 'ফিঙ্গারপ্রিন্ট যাচাই হচ্ছে...' : 'ফিঙ্গারপ্রিন্ট দিয়ে লগইন'}
+            </span>
           </button>
         </form>
 

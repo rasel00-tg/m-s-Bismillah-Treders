@@ -6,10 +6,14 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  Fingerprint,
   KeyRound,
   Lock,
   LogOut,
+  Mail,
+  Phone,
   Plus,
+  ShieldCheck,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -31,9 +35,17 @@ import type {
   Wallet,
 } from '../types/ledger';
 import {
+  isValidEightDigitPin,
   validateAdminUpdateInput,
   type AdminOwnerRecord,
 } from '../utils/adminAuth';
+import {
+  checkBiometricSupport,
+  hasDeviceFingerprintSetup,
+  removeDeviceFingerprint,
+  setupDeviceFingerprint,
+} from '../utils/biometricAuth';
+import { mapAuthErrorMessage, verifyAdminCurrentPin } from '../services/firestoreLedger';
 import { RECHARGE_OPERATOR_META } from '../utils/defaults';
 import {
   exportJsonBackup,
@@ -52,6 +64,7 @@ import {
 } from '../utils/ledger';
 import { ProviderColorIcon, SimOperatorIcon } from './ColorIcons';
 import { ExportDataModal } from './ExportDataModal';
+import { PWAInstallButton } from './PWAInstallButton';
 import { RechargeNumberForm } from './RechargeNumberForm';
 
 interface SettingsViewProps {
@@ -70,6 +83,7 @@ interface SettingsViewProps {
   reconciliations: Record<string, DailyReconciliation>;
   user: User | null;
   adminOwner: AdminOwnerRecord | null;
+  ownerPin?: string | null;
   cloudError: string | null;
   onUpdateSettings: (partial: Partial<ShopSettings>) => Promise<void>;
   onUpdateAdminSecurity: (params: {
@@ -77,6 +91,8 @@ interface SettingsViewProps {
     newPhone: string;
     newPin?: string;
   }) => Promise<void>;
+  onOwnerPinSynced?: (pin: string) => void;
+  onBiometricStatusChange?: (enabled: boolean) => Promise<void>;
   onAddWallet: () => void;
   onEditWallet: (w: Wallet) => void;
   onSaveRechargeNumber: (
@@ -104,9 +120,12 @@ export function SettingsView({
   reconciliations,
   user,
   adminOwner,
+  ownerPin,
   cloudError,
   onUpdateSettings,
   onUpdateAdminSecurity,
+  onOwnerPinSynced,
+  onBiometricStatusChange,
   onAddWallet,
   onEditWallet,
   onSaveRechargeNumber,
@@ -138,6 +157,26 @@ export function SettingsView({
 
   const [showAddRechargeForm, setShowAddRechargeForm] = useState(false);
   const [editingRecharge, setEditingRecharge] = useState<RechargeNumber | null>(null);
+
+  // Admin Profile PIN reveal & Fingerprint (WebAuthn) setup state
+  const [showProfilePin, setShowProfilePin] = useState(false);
+  const [deviceFingerprintReady, setDeviceFingerprintReady] = useState(false);
+  const [bioLoading, setBioLoading] = useState(false);
+  const [bioError, setBioError] = useState('');
+  const [bioSuccess, setBioSuccess] = useState('');
+  const [showBioPinPrompt, setShowBioPinPrompt] = useState(false);
+  const [bioConfirmPin, setBioConfirmPin] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    const targetUid = user?.uid || adminOwner?.uid;
+    void hasDeviceFingerprintSetup(targetUid).then((ready) => {
+      if (active) setDeviceFingerprintReady(ready);
+    });
+    return () => {
+      active = false;
+    };
+  }, [user?.uid, adminOwner?.uid, adminOwner?.biometricEnabled]);
 
   // Sync local form fields whenever live settings/adminOwner arrive from Firestore
   useEffect(() => {
@@ -269,6 +308,82 @@ export function SettingsView({
     ? formatDateTimeDhaka(adminOwner.pinUpdatedAt, settings.numeralMode)
     : 'এখনো পরিবর্তন করা হয়নি';
 
+  const lastBioChangeText = adminOwner?.biometricUpdatedAt
+    ? formatDateTimeDhaka(adminOwner.biometricUpdatedAt, settings.numeralMode)
+    : null;
+
+  const displayEmail = user?.email || adminOwner?.email || 'সংরক্ষিত নয়';
+  const displayPhone = adminOwner?.phone || 'সংরক্ষিত নয়';
+  const isBioActiveHere = deviceFingerprintReady;
+  const isBioActiveRemote = Boolean(adminOwner?.biometricEnabled);
+
+  const handleSetupFingerprint = async (providedPin?: string) => {
+    setBioError('');
+    setBioSuccess('');
+
+    if (!user || !adminOwner) {
+      setBioError('ফিঙ্গারপ্রিন্ট সেট করতে অনুগ্রহ করে লগইন করুন।');
+      return;
+    }
+
+    setBioLoading(true);
+    try {
+      const support = await checkBiometricSupport();
+      if (!support.supported) {
+        setBioError(support.reason);
+        return;
+      }
+
+      let activePin = providedPin ? toEnglishDigits(providedPin).replace(/[^0-9]/g, '') : ownerPin || '';
+      if (!isValidEightDigitPin(activePin)) {
+        setShowBioPinPrompt(true);
+        setBioError('প্রথমবার ফিঙ্গারপ্রিন্ট সেট করতে আপনার বর্তমান ৮ ডিজিটের পিনটি নিচে নিশ্চিত করুন।');
+        return;
+      }
+
+      if (providedPin) {
+        activePin = await verifyAdminCurrentPin(user, activePin);
+        onOwnerPinSynced?.(activePin);
+      }
+
+      await setupDeviceFingerprint({
+        uid: user.uid,
+        email: user.email || adminOwner.email,
+        phone: adminOwner.phone,
+        pin: activePin,
+      });
+      await onBiometricStatusChange?.(true);
+      setDeviceFingerprintReady(true);
+      setShowBioPinPrompt(false);
+      setBioConfirmPin('');
+      setBioSuccess('এই ডিভাইসে ফিঙ্গারপ্রিন্ট সফলভাবে চালু হয়েছে! এখন থেকে লগইন পেইজে ফিঙ্গারপ্রিন্ট দিয়ে দ্রুত লগইন করতে পারবেন।');
+      setTimeout(() => setBioSuccess(''), 6000);
+    } catch (err) {
+      setBioError(mapAuthErrorMessage(err));
+    } finally {
+      setBioLoading(false);
+    }
+  };
+
+  const handleRemoveFingerprint = async () => {
+    setBioError('');
+    setBioSuccess('');
+    setBioLoading(true);
+    try {
+      await removeDeviceFingerprint();
+      await onBiometricStatusChange?.(false);
+      setDeviceFingerprintReady(false);
+      setShowBioPinPrompt(false);
+      setBioConfirmPin('');
+      setBioSuccess('ফিঙ্গারপ্রিন্ট লগইন সফলভাবে বন্ধ/রিমুভ করা হয়েছে।');
+      setTimeout(() => setBioSuccess(''), 5000);
+    } catch (err) {
+      setBioError(err instanceof Error ? err.message : 'ফিঙ্গারপ্রিন্ট বন্ধ করা যায়নি।');
+    } finally {
+      setBioLoading(false);
+    }
+  };
+
   return (
     <div className="w-full max-w-full min-w-0 overflow-x-hidden space-y-8 font-sans">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -302,6 +417,224 @@ export function SettingsView({
               <span>লগআউট</span>
             </button>
           )}
+        </div>
+      </div>
+
+      <PWAInstallButton variant="settings" />
+
+      {/* Admin Profile Info (Gmail, Mobile, Masked/Revealable 8-Digit PIN) & Fingerprint Setup */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6 items-stretch">
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4 flex flex-col justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-base font-bold text-slate-900 font-serif">
+                অ্যাডমিন প্রোফাইল ও লগইন তথ্য
+              </h2>
+              <p className="text-xs text-slate-500">
+                নিবন্ধিত জিমেইল, মোবাইল নম্বর ও পাসওয়ার্ড (৮ ডিজিটের পিন)
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200/80 min-w-0">
+              <Mail className="w-4 h-4 text-sky-700 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-medium text-slate-500">
+                  অ্যাডমিন ইমেইল (Gmail)
+                </p>
+                <p className="text-xs sm:text-sm font-semibold text-slate-900 break-all">
+                  {displayEmail}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200/80 min-w-0">
+              <Phone className="w-4 h-4 text-emerald-700 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-medium text-slate-500">
+                  মোবাইল নম্বর
+                </p>
+                <p className="text-xs sm:text-sm font-semibold text-slate-900 tabular-nums">
+                  {displayPhone}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200/80 min-w-0">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <KeyRound className="w-4 h-4 text-indigo-700 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-[11px] font-medium text-slate-500">
+                    অ্যাডমিন পাসওয়ার্ড (৮ ডিজিটের পিন)
+                  </p>
+                  {ownerPin ? (
+                    <p
+                      data-testid="admin-profile-pin"
+                      className="text-xs sm:text-sm font-bold text-slate-900 tabular-nums tracking-widest"
+                    >
+                      {showProfilePin ? ownerPin : '••••••••'}
+                    </p>
+                  ) : (
+                    <p className="text-xs font-medium text-amber-700 leading-snug">
+                      পিন দেখতে একবার লগইন করুন অথবা নিচ থেকে পিন আপডেট করুন
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowProfilePin((prev) => !prev)}
+                disabled={!ownerPin}
+                aria-label={showProfilePin ? 'অ্যাডমিন পিন লুকান' : 'অ্যাডমিন পিন দেখুন'}
+                title={showProfilePin ? 'লুকান' : 'দেখুন'}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {showProfilePin ? (
+                  <>
+                    <EyeOff className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">লুকান</span>
+                  </>
+                ) : (
+                  <>
+                    <Eye className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">দেখুন</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Biometric / Fingerprint Quick Login Setup Card */}
+        <div className="bg-linear-to-br from-emerald-50/70 via-white to-teal-50/60 border border-emerald-200/90 rounded-2xl p-4 sm:p-5 space-y-4 flex flex-col justify-between">
+          <div className="space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-linear-to-br from-emerald-600 to-teal-600 text-white flex items-center justify-center shadow-xs shrink-0">
+                  <Fingerprint className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-slate-900 font-serif">
+                    দ্রুত ফিঙ্গারপ্রিন্ট লগইন
+                  </h2>
+                  <p className="text-xs text-slate-600">
+                    Fingerprint Setup — মোবাইলের আসল ফিঙ্গারপ্রিন্ট ভেরিফিকেশন
+                  </p>
+                </div>
+              </div>
+
+              <span
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                  isBioActiveHere
+                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                    : isBioActiveRemote
+                    ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                    : 'bg-slate-100 text-slate-600 border border-slate-200'
+                }`}
+              >
+                {isBioActiveHere
+                  ? 'ফিঙ্গারপ্রিন্ট চালু আছে'
+                  : isBioActiveRemote
+                  ? 'অন্য ডিভাইসে চালু'
+                  : 'বন্ধ আছে'}
+              </span>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {isBioActiveHere
+                ? 'এই ডিভাইসে ফিঙ্গারপ্রিন্ট চালু আছে। পিন পরিবর্তন করলে ফিঙ্গারপ্রিন্ট ক্রেডেনশিয়ালও স্বয়ংক্রিয়ভাবে আপডেট হয়ে যাবে।'
+                : 'মোবাইলের আসল ফিঙ্গারপ্রিন্ট সেট করলে লগইন পেইজে এক ট্যাপেই নিরাপদে ড্যাশবোর্ডে প্রবেশ করতে পারবেন।'}
+            </p>
+
+            {lastBioChangeText && (
+              <div className="px-3 py-2 rounded-xl bg-white/80 border border-emerald-100 flex items-center gap-2 text-xs text-slate-700">
+                <Clock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <span>
+                  <strong className="font-semibold text-slate-900">সর্বশেষ আপডেট:</strong>{' '}
+                  {lastBioChangeText}
+                </span>
+              </div>
+            )}
+
+            {showBioPinPrompt && (
+              <div className="p-3 rounded-xl bg-white border border-amber-200 space-y-2">
+                <label
+                  htmlFor="bio-confirm-pin"
+                  className="block text-xs font-semibold text-slate-800"
+                >
+                  বর্তমান ৮ ডিজিটের পিন নিশ্চিত করুন
+                </label>
+                <input
+                  id="bio-confirm-pin"
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  value={bioConfirmPin}
+                  onChange={(e) =>
+                    setBioConfirmPin(
+                      toEnglishDigits(e.target.value).replace(/[^0-9]/g, '').slice(0, 8)
+                    )
+                  }
+                  placeholder="বর্তমান ৮ ডিজিটের পিন লিখুন"
+                  className="w-full h-10 px-3 border border-slate-200 rounded-xl text-sm tabular-nums tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                />
+              </div>
+            )}
+
+            {bioError && (
+              <div
+                role="alert"
+                className="px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 leading-snug"
+              >
+                {bioError}
+              </div>
+            )}
+
+            {bioSuccess && (
+              <div
+                role="status"
+                className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 leading-snug"
+              >
+                {bioSuccess}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <button
+              type="button"
+              disabled={bioLoading || !user}
+              onClick={() =>
+                void handleSetupFingerprint(showBioPinPrompt ? bioConfirmPin : undefined)
+              }
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Fingerprint className="w-4 h-4 shrink-0" />
+              <span>
+                {bioLoading
+                  ? 'যাচাই হচ্ছে...'
+                  : isBioActiveHere
+                  ? 'পুনরায় সেট করুন'
+                  : 'ফিঙ্গারপ্রিন্ট সেট করুন'}
+              </span>
+            </button>
+
+            {(isBioActiveHere || isBioActiveRemote) && (
+              <button
+                type="button"
+                disabled={bioLoading || !user}
+                onClick={() => void handleRemoveFingerprint()}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span>ফিঙ্গারপ্রিন্ট বন্ধ/রিমুভ করুন</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

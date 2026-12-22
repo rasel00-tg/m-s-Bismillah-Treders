@@ -332,9 +332,12 @@ function ShopAppContent() {
                 reconciliations={ledger.reconciliations}
                 user={ledger.user}
                 adminOwner={ledger.adminOwner}
+                ownerPin={ledger.ownerPin}
                 cloudError={ledger.cloudError}
                 onUpdateSettings={ledger.updateSettings}
                 onUpdateAdminSecurity={ledger.updateAdminSecurity}
+                onOwnerPinSynced={ledger.setOwnerPin}
+                onBiometricStatusChange={ledger.setAdminBiometricStatus}
                 onAddWallet={openAddWallet}
                 onEditWallet={openEditWallet}
                 onSaveRechargeNumber={ledger.saveRechargeNumber}

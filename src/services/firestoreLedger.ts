@@ -30,6 +30,11 @@ import {
   resolveLoginEmail,
   type AdminOwnerRecord,
 } from '../utils/adminAuth';
+import {
+  decryptOwnerPinFromVault,
+  encryptOwnerPinForVault,
+  syncBiometricCredentialsIfEnabled,
+} from '../utils/biometricAuth';
 import type {
   BankAccount,
   CashDepositRecord,
@@ -154,6 +159,9 @@ export async function fetchAdminOwnerStatus(): Promise<AdminOwnerRecord | null> 
     parseFirestoreTimestampMs(data.pinUpdatedAt) ??
     parseFirestoreTimestampMs(data.pinUpdatedAtMs);
   const setupCreatedAt = parseFirestoreTimestampMs(data.createdAt);
+  const biometricUpdatedAt =
+    parseFirestoreTimestampMs(data.biometricUpdatedAt) ??
+    parseFirestoreTimestampMs(data.biometricUpdatedAtMs);
   return {
     uid: String(data.uid),
     email: String(data.email).trim().toLowerCase(),
@@ -164,7 +172,72 @@ export async function fetchAdminOwnerStatus(): Promise<AdminOwnerRecord | null> 
     isSetupComplete: Boolean(data.isSetupComplete ?? true),
     pinUpdatedAt,
     setupCreatedAt,
+    biometricEnabled: Boolean(data.biometricEnabled ?? false),
+    biometricUpdatedAt,
   };
+}
+
+/**
+ * Stores the admin's AES-GCM encrypted 8-digit PIN in the strictly owner-only
+ * Firestore document `admin_private/credentials` (never exposed on unauthenticated `admin/owner` reads).
+ */
+export async function saveEncryptedAdminPin(uid: string, pin: string): Promise<void> {
+  const cleanPin = normalizePinDigits(pin);
+  if (!/^[0-9]{8}$/.test(cleanPin)) return;
+  const encryptedPin = await encryptOwnerPinForVault(uid, cleanPin);
+  await setDoc(
+    doc(db, 'admin_private', 'credentials'),
+    {
+      encryptedPin,
+      updatedAt: serverTimestamp(),
+      updatedAtMs: Date.now(),
+    },
+    { merge: true }
+  );
+}
+
+export async function fetchDecryptedAdminPin(uid: string): Promise<string | null> {
+  try {
+    const snap = await getDoc(doc(db, 'admin_private', 'credentials'));
+    if (!snap.exists()) return null;
+    const encryptedPin = snap.data()?.encryptedPin;
+    if (typeof encryptedPin !== 'string' || !encryptedPin) return null;
+    return await decryptOwnerPinFromVault(uid, encryptedPin);
+  } catch {
+    return null;
+  }
+}
+
+export async function updateAdminBiometricStatus(enabled: boolean): Promise<{
+  biometricEnabled: boolean;
+  biometricUpdatedAt: number;
+}> {
+  const biometricUpdatedAt = Date.now();
+  await updateDoc(doc(db, 'admin', 'owner'), {
+    biometricEnabled: enabled,
+    biometricUpdatedAt: serverTimestamp(),
+    biometricUpdatedAtMs: biometricUpdatedAt,
+    updatedAt: serverTimestamp(),
+  });
+  return { biometricEnabled: enabled, biometricUpdatedAt };
+}
+
+export async function verifyAdminCurrentPin(user: User, pin: string): Promise<string> {
+  if (!user.email) {
+    throw new Error('অ্যাডমিন জিমেইল পাওয়া যায়নি।');
+  }
+  const cleanPin = normalizePinDigits(pin);
+  if (!/^[0-9]{8}$/.test(cleanPin)) {
+    throw new Error('ঠিক ৮ ডিজিটের পিন (0-9) দিন।');
+  }
+  const credential = EmailAuthProvider.credential(user.email, cleanPin);
+  await reauthenticateWithCredential(user, credential);
+  try {
+    await saveEncryptedAdminPin(user.uid, cleanPin);
+  } catch {
+    // Non-fatal if secondary sync fails temporarily.
+  }
+  return cleanPin;
 }
 
 export async function completeOneTimeAdminSetup(params: {
@@ -192,12 +265,19 @@ export async function completeOneTimeAdminSetup(params: {
     role: 'super_admin',
     shopName: SHOP_BRAND_NAME,
     isSetupComplete: true,
+    biometricEnabled: false,
   };
 
   await setDoc(doc(db, 'admin', 'owner'), {
     ...ownerDoc,
     createdAt: serverTimestamp(),
   });
+
+  try {
+    await saveEncryptedAdminPin(cred.user.uid, params.pin);
+  } catch {
+    // Keep setup successful even if vault sync fails temporarily.
+  }
 
   return ownerDoc;
 }
@@ -223,6 +303,23 @@ export async function loginAdminWithIdentifier(params: {
   }
   const normalizedPin = normalizePinDigits(params.pin);
   const cred = await signInWithEmailAndPassword(auth, matchedEmail, normalizedPin);
+
+  try {
+    await saveEncryptedAdminPin(cred.user.uid, normalizedPin);
+  } catch {
+    // Non-fatal
+  }
+  try {
+    await syncBiometricCredentialsIfEnabled({
+      uid: cred.user.uid,
+      email: matchedEmail,
+      phone: latestOwner.phone,
+      pin: normalizedPin,
+    });
+  } catch {
+    // Non-fatal
+  }
+
   return cred.user;
 }
 
@@ -235,7 +332,7 @@ export async function updateAdminCredentials(params: {
   currentPin: string;
   newPhone: string;
   newPin?: string;
-}): Promise<{ phone: string; pinHash?: string; pinUpdatedAt?: number }> {
+}): Promise<{ phone: string; pinHash?: string; pinUpdatedAt?: number; activePin: string }> {
   const { user, currentPin, newPhone, newPin } = params;
   if (!user.email) {
     throw new Error('অ্যাডমিন জিমেইল পাওয়া যায়নি।');
@@ -268,8 +365,26 @@ export async function updateAdminCredentials(params: {
     updatedAt: serverTimestamp(),
   });
 
+  const activePin = cleanNewPin || cleanCurrentPin;
+  try {
+    await saveEncryptedAdminPin(user.uid, activePin);
+  } catch {
+    // Non-fatal
+  }
+  try {
+    await syncBiometricCredentialsIfEnabled({
+      uid: user.uid,
+      email: user.email,
+      phone: cleanPhone,
+      pin: activePin,
+    });
+  } catch {
+    // Non-fatal
+  }
+
   return {
     phone: cleanPhone,
+    activePin,
     ...(pinHash ? { pinHash, pinUpdatedAt } : {}),
   };
 }

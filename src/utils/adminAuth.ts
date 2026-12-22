@@ -10,6 +10,8 @@ export interface AdminOwnerRecord {
   isSetupComplete: boolean;
   pinUpdatedAt?: number | null;
   setupCreatedAt?: number | null;
+  biometricEnabled?: boolean;
+  biometricUpdatedAt?: number | null;
 }
 
 /**

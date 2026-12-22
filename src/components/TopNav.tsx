@@ -2,6 +2,7 @@ import { LogOut, Plus } from 'lucide-react';
 import type { AppTab } from '../types/ledger';
 import { SHOP_BRAND_NAME } from '../utils/defaults';
 import { NavColorIcon } from './ColorIcons';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopNavProps {
   shopName: string;
@@ -66,8 +67,10 @@ export function TopNav({
           })}
         </nav>
 
-        {/* Zone 3: Primary CTA + Logout (no cloud/storage status badges) */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        {/* Zone 3: Primary CTA + Install + Logout (no cloud/storage status badges) */}
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <PWAInstallButton variant="header" />
+
           <button
             type="button"
             onClick={onOpenNewTransaction}

@@ -1,0 +1,25 @@
+{
+  "id": "/",
+  "name": "এম.এস বিসমিল্লাহ ট্রেডার্স",
+  "short_name": "বিসমিল্লাহ ট্রেডার্স",
+  "description": "এম.এস বিসমিল্লাহ ট্রেডার্স - মোবাইল ব্যাংকিং, ফ্লেক্সিলোড, ব্যাংকিং ও ডেইলি হিসাব অটোমেশন অ্যাপ",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#059669",
+  "background_color": "#ffffff",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
