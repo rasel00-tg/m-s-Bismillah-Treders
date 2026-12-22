@@ -1,0 +1,6 @@
+{
+  "name": "এম.এস বিসমিল্লাহ ট্রেডার্স - মোবাইল ব্যাংকিং হিসাব",
+  "description": "এম.এস বিসমিল্লাহ ট্রেডার্স-এর জন্য আধুনিক মোবাইল ব্যাংকিং, এজেন্ট হিসাব, ডেইলি সামারি এবং অটোমেশন ওয়েব অ্যাপ্লিকেশন।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

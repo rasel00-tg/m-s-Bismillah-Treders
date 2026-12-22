@@ -1,0 +1,26 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // শুধুমাত্র সেটআপ করা আসল অ্যাডমিন কিনা যাচাই করার ফাংশন
+    function isOwner() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/admin/owner)
+        && get(/databases/$(database)/documents/admin/owner).data.uid == request.auth.uid;
+    }
+
+    // ওয়ান-টাইম অ্যাডমিন সেটআপ ও লগইন যাচাই
+    match /admin/owner {
+      allow get: if true;
+      allow create: if request.auth != null
+        && !exists(/databases/$(database)/documents/admin/owner);
+      allow update: if isOwner();
+      allow delete: if false;
+    }
+
+    // দোকানের সকল হিসাব (wallets, transactions, daily_summaries ইত্যাদি) শুধু লগইন করা অ্যাডমিনের জন্য
+    match /{collection}/{document=**} {
+      allow read, write: if collection != "admin" && isOwner();
+    }
+  }
+}
