@@ -338,6 +338,7 @@ function ShopAppContent() {
                 onUpdateAdminSecurity={ledger.updateAdminSecurity}
                 onOwnerPinSynced={ledger.setOwnerPin}
                 onBiometricStatusChange={ledger.setAdminBiometricStatus}
+                onOneTimeDataReset={ledger.performOneTimeDataReset}
                 onAddWallet={openAddWallet}
                 onEditWallet={openEditWallet}
                 onSaveRechargeNumber={ledger.saveRechargeNumber}

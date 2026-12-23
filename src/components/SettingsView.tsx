@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   Clock,
   Download,
   Edit3,
@@ -8,14 +9,17 @@ import {
   FileSpreadsheet,
   Fingerprint,
   KeyRound,
+  Loader2,
   Lock,
   LogOut,
   Mail,
   Phone,
   Plus,
+  RotateCcw,
   ShieldCheck,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
@@ -93,6 +97,7 @@ interface SettingsViewProps {
   }) => Promise<void>;
   onOwnerPinSynced?: (pin: string) => void;
   onBiometricStatusChange?: (enabled: boolean) => Promise<void>;
+  onOneTimeDataReset?: (currentPin: string) => Promise<void>;
   onAddWallet: () => void;
   onEditWallet: (w: Wallet) => void;
   onSaveRechargeNumber: (
@@ -126,6 +131,7 @@ export function SettingsView({
   onUpdateAdminSecurity,
   onOwnerPinSynced,
   onBiometricStatusChange,
+  onOneTimeDataReset,
   onAddWallet,
   onEditWallet,
   onSaveRechargeNumber,
@@ -166,6 +172,14 @@ export function SettingsView({
   const [bioSuccess, setBioSuccess] = useState('');
   const [showBioPinPrompt, setShowBioPinPrompt] = useState(false);
   const [bioConfirmPin, setBioConfirmPin] = useState('');
+
+  // One-Time Data Reset modal state
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [resetAdminPin, setResetAdminPin] = useState('');
+  const [showResetPin, setShowResetPin] = useState(false);
+  const [resetLoading, setResetLoading] = useState(false);
+  const [resetError, setResetError] = useState('');
+  const [resetSuccessMsg, setResetSuccessMsg] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -381,6 +395,39 @@ export function SettingsView({
       setBioError(err instanceof Error ? err.message : 'ফিঙ্গারপ্রিন্ট বন্ধ করা যায়নি।');
     } finally {
       setBioLoading(false);
+    }
+  };
+
+  const handleConfirmOneTimeReset = async (e: FormEvent) => {
+    e.preventDefault();
+    setResetError('');
+
+    if (!onOneTimeDataReset) {
+      setResetError('রিসেট ফাংশন পাওয়া যায়নি।');
+      return;
+    }
+
+    const cleanedPin = toEnglishDigits(resetAdminPin).replace(/[^0-9]/g, '');
+    if (!/^[0-9]{8}$/.test(cleanedPin)) {
+      setResetError('সঠিক ৮ ডিজিটের অ্যাডমিন পিন দিন।');
+      return;
+    }
+
+    setResetLoading(true);
+    try {
+      await onOneTimeDataReset(cleanedPin);
+      setResetModalOpen(false);
+      setResetAdminPin('');
+      setShowResetPin(false);
+      setResetSuccessMsg(
+        'সকল হিস্ট্রি মুছে ফেলা হয়েছে এবং সকল ব্যালেন্স ০ করা হয়েছে! এখন আপনি নতুন করে হিসাব শুরু করতে পারেন।'
+      );
+    } catch (err) {
+      setResetError(
+        err instanceof Error ? err.message : 'রিসেট সম্পন্ন করা যায়নি। আবার চেষ্টা করুন।'
+      );
+    } finally {
+      setResetLoading(false);
     }
   };
 
@@ -1222,6 +1269,179 @@ export function SettingsView({
           </div>
         )}
       </div>
+
+      {/* One-Time Data Reset Success Banner */}
+      {resetSuccessMsg && (
+        <div
+          role="status"
+          className="bg-emerald-50 border border-emerald-300 rounded-2xl p-4 sm:p-5 text-xs sm:text-sm font-semibold text-emerald-900 leading-relaxed"
+        >
+          {resetSuccessMsg}
+        </div>
+      )}
+
+      {/* Strictly One-Time Data Reset Card (permanently hidden once completed) */}
+      {settings.oneTimeDataResetCompleted !== true && (
+        <div className="bg-linear-to-br from-rose-50/80 via-white to-orange-50/70 border-2 border-rose-300 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-700 border border-rose-200 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 space-y-1">
+              <h2 className="text-base font-bold text-rose-900 font-serif">
+                ওয়ান-টাইম ডাটা রিসেট (নতুন করে শুরু করুন)
+              </h2>
+              <p className="text-xs text-slate-700 leading-relaxed">
+                সকল লেনদেনের হিস্ট্রি, বাকি, দেনা, খরচ ও ডেইলি সামারি চিরতরে মুছে সকল
+                ওয়ালেট, সিম, ব্যাংক ও নগদ ক্যাশ ব্যালেন্স ০ করুন। আপনার অ্যাড করা সকল
+                অ্যাকাউন্ট, কমিশন রেট ও অ্যাডমিন লগইন অক্ষত থাকবে। এই অপশনটি স্থায়ীভাবে
+                একবারই ব্যবহার করা যাবে।
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={!user}
+            onClick={() => {
+              setResetError('');
+              setResetAdminPin('');
+              setShowResetPin(false);
+              setResetModalOpen(true);
+            }}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <RotateCcw className="w-4 h-4 shrink-0" />
+            <span>সকল হিস্ট্রি ও ব্যালেন্স ০ করুন (একবারের জন্য)</span>
+          </button>
+        </div>
+      )}
+
+      {/* One-Time Reset Confirmation Modal */}
+      {resetModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="one-time-reset-modal-title"
+          onClick={() => {
+            if (!resetLoading) setResetModalOpen(false);
+          }}
+        >
+          <form
+            onSubmit={(e) => void handleConfirmOneTimeReset(e)}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-2xl border-2 border-rose-200 shadow-2xl overflow-hidden font-sans"
+          >
+            <div className="px-4 py-3.5 sm:px-5 sm:py-4 bg-rose-50 border-b border-rose-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <AlertTriangle className="w-5 h-5 text-rose-700 shrink-0" />
+                <h3
+                  id="one-time-reset-modal-title"
+                  className="text-base font-bold text-rose-900 font-serif truncate"
+                >
+                  ওয়ান-টাইম ডাটা রিসেট নিশ্চিত করুন
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={resetLoading}
+                onClick={() => setResetModalOpen(false)}
+                aria-label="বন্ধ করুন"
+                className="p-1.5 text-rose-700 hover:bg-rose-100 rounded-lg cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-4">
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-slate-800 leading-relaxed">
+                সতর্কতা! এটি নিশ্চিত করলে আপনার সকল লেনদেনের হিস্ট্রি, বাকি, দেনা, খরচ ও
+                ডেইলি সামারি চিরতরে মুছে যাবে এবং সকল ওয়ালেট, রিচার্জ সিম, ব্যাংক ও নগদ
+                ক্যাশ ব্যালেন্স ০ হয়ে যাবে। তবে আপনার অ্যাড করা সকল অ্যাকাউন্ট, কমিশন রেট
+                ও অ্যাডমিন লগইন অক্ষত থাকবে। এই অপশনটি শুধুমাত্র একবারই ব্যবহার করা যাবে।
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label
+                    htmlFor="reset-admin-pin-input"
+                    className="block text-xs font-semibold text-slate-800"
+                  >
+                    বর্তমান ৮ ডিজিটের অ্যাডমিন পিন (বাধ্যতামূলক)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowResetPin((prev) => !prev)}
+                    aria-label={showResetPin ? 'পিন লুকান' : 'পিন দেখুন'}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                  >
+                    {showResetPin ? (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5" />
+                        <span>লুকান</span>
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>দেখুন</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                <input
+                  id="reset-admin-pin-input"
+                  type={showResetPin ? 'text' : 'password'}
+                  inputMode="numeric"
+                  autoComplete="current-password"
+                  maxLength={8}
+                  autoFocus
+                  value={resetAdminPin}
+                  disabled={resetLoading}
+                  onChange={(e) => {
+                    setResetAdminPin(
+                      toEnglishDigits(e.target.value).replace(/[^0-9]/g, '').slice(0, 8)
+                    );
+                    setResetError('');
+                  }}
+                  placeholder="••••••••"
+                  className="w-full h-11 px-3.5 border border-slate-300 rounded-xl text-sm tabular-nums tracking-widest focus:outline-none focus:ring-2 focus:ring-rose-500 disabled:bg-slate-50"
+                />
+              </div>
+
+              {resetError && (
+                <div
+                  role="alert"
+                  className="px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 leading-snug"
+                >
+                  {resetError}
+                </div>
+              )}
+
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={resetLoading}
+                  onClick={() => setResetModalOpen(false)}
+                  className="px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  বাতিল করুন
+                </button>
+                <button
+                  type="submit"
+                  disabled={resetLoading}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {resetLoading && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
+                  <span>
+                    {resetLoading ? 'সব ০ করা হচ্ছে...' : 'হ্যাঁ, সব ০ করে দিন'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
 
       {exportModalOpen && (
         <ExportDataModal

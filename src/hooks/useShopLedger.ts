@@ -15,6 +15,7 @@ import {
   deleteRechargeNumberRemote,
   deleteTransactionAtomic,
   ensureCloudSeededIfEmpty,
+  executeOneTimeDataReset,
   fetchAdminOwnerStatus,
   fetchDecryptedAdminPin,
   mapAuthErrorMessage,
@@ -1671,6 +1672,47 @@ export function useShopLedger() {
     );
   }, [user]);
 
+  const performOneTimeDataReset = useCallback(
+    async (currentPin: string) => {
+      if (!user) {
+        throw new Error('অ্যাডমিন লগইন সেশন পাওয়া যায়নি।');
+      }
+      const { resetAtMs } = await withAtomicWrite(() =>
+        executeOneTimeDataReset({
+          user,
+          owner: adminOwner,
+          currentPin,
+        })
+      );
+
+      const nextSettings: ShopSettings = {
+        ...settingsRef.current,
+        initialDueReceivable: 0,
+        initialPayable: 0,
+        oneTimeDataResetCompleted: true,
+        oneTimeDataResetAt: resetAtMs,
+      };
+      settingsRef.current = nextSettings;
+
+      setState((prev) => ({
+        settings: nextSettings,
+        wallets: prev.wallets.map((w) => ({ ...w, openingBalance: 0 })),
+        rechargeNumbers: prev.rechargeNumbers.map((rn) => ({ ...rn, openingBalance: 0 })),
+        bankAccounts: prev.bankAccounts.map((ba) => ({ ...ba, openingBalance: 0 })),
+        transactions: [],
+        rechargeLoads: [],
+        dues: [],
+        dueCollections: [],
+        expensesLog: [],
+        debtPayments: [],
+        cashWithdrawals: [],
+        cashDeposits: [],
+        reconciliations: {},
+      }));
+    },
+    [user, adminOwner, withAtomicWrite]
+  );
+
   const logout = useCallback(async () => {
     setIsPinLocked(false);
     setOwnerPin(null);
@@ -1804,6 +1846,7 @@ export function useShopLedger() {
     ownerPin,
     setOwnerPin,
     setAdminBiometricStatus,
+    performOneTimeDataReset,
     isAuthenticated,
     isPinLocked,
     cloudLoading,

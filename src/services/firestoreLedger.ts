@@ -1851,6 +1851,10 @@ export function subscribeToCloudLedger(
           numeralMode: data.numeralMode === 'en' ? 'en' : 'bn',
           initialDueReceivable: Number(data.initialDueReceivable ?? 0),
           initialPayable: Number(data.initialPayable ?? 0),
+          oneTimeDataResetCompleted: Boolean(data.oneTimeDataResetCompleted ?? false),
+          oneTimeDataResetAt:
+            parseFirestoreTimestampMs(data.oneTimeDataResetAt) ??
+            parseFirestoreTimestampMs(data.oneTimeDataResetAtMs),
         },
       });
     },
@@ -2889,3 +2893,155 @@ export async function commitSettingsAtomic(
   );
   await batch.commit();
 }
+
+const HISTORY_COLLECTIONS_TO_CLEAR = [
+  'transactions',
+  'bank_transactions',
+  'recharge_loads',
+  'dues',
+  'due_collections',
+  'expenses',
+  'debt_payments',
+  'cash_withdrawals',
+  'cash_deposits',
+  'daily_summaries',
+] as const;
+
+const ACCOUNT_COLLECTIONS_TO_ZERO = [
+  'wallets',
+  'recharge_numbers',
+  'bank_accounts',
+] as const;
+
+const MAX_BATCH_OPS = 400;
+
+type BatchOp = (batch: ReturnType<typeof writeBatch>) => void;
+
+async function commitChunkedBatchOps(ops: BatchOp[]): Promise<void> {
+  for (let i = 0; i < ops.length; i += MAX_BATCH_OPS) {
+    const chunk = ops.slice(i, i + MAX_BATCH_OPS);
+    const batch = writeBatch(db);
+    for (const op of chunk) {
+      op(batch);
+    }
+    await batch.commit();
+  }
+}
+
+/**
+ * Strictly one-time data reset:
+ * 1. Verifies the current 8-digit Admin PIN via Firebase Auth reauthentication (and pinHash if present).
+ * 2. Refuses to run if `settings/shop.oneTimeDataResetCompleted === true`.
+ * 3. Zeroes balances on all wallets, recharge_numbers, and bank_accounts without deleting accounts or commissions.
+ * 4. Deletes every document in all 10 history/transaction collections via chunked writeBatch (max 400 ops/batch).
+ * 5. Permanently locks itself by setting `oneTimeDataResetCompleted: true` on `settings/shop`.
+ */
+export async function executeOneTimeDataReset(params: {
+  user: User;
+  owner: AdminOwnerRecord | null;
+  currentPin: string;
+}): Promise<{ resetAtMs: number }> {
+  const { user, owner, currentPin } = params;
+  if (!user.email) {
+    throw new Error('অ্যাডমিন লগইন সেশন পাওয়া যায়নি।');
+  }
+
+  const cleanPin = normalizePinDigits(currentPin).replace(/[^0-9]/g, '');
+  if (!/^[0-9]{8}$/.test(cleanPin)) {
+    throw new Error('সঠিক ৮ ডিজিটের অ্যাডমিন পিন দিন।');
+  }
+
+  // Strict one-time check directly against Firestore
+  const settingsRef = doc(db, 'settings', 'shop');
+  const settingsSnap = await getDoc(settingsRef);
+  if (settingsSnap.exists() && settingsSnap.data()?.oneTimeDataResetCompleted === true) {
+    throw new Error(
+      'ওয়ান-টাইম ডাটা রিসেট ইতিমধ্যেই একবার সম্পন্ন হয়েছে। এটি পুনরায় ব্যবহার করা যাবে না।'
+    );
+  }
+
+  // Strict Admin PIN verification via Firebase Auth reauthentication
+  try {
+    const credential = EmailAuthProvider.credential(user.email, cleanPin);
+    await reauthenticateWithCredential(user, credential);
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-mismatch'
+    ) {
+      throw new Error('বর্তমান ৮ ডিজিটের অ্যাডমিন পিন সঠিক নয়।');
+    }
+    throw new Error(mapAuthErrorMessage(err));
+  }
+
+  // Additional SHA-256 hash cross-check when present on admin/owner
+  if (owner?.pinHash) {
+    const enteredHash = await hashPinSha256(cleanPin);
+    if (enteredHash !== owner.pinHash) {
+      throw new Error('বর্তমান ৮ ডিজিটের অ্যাডমিন পিন সঠিক নয়।');
+    }
+  }
+
+  const ops: BatchOp[] = [];
+
+  // 1. Zero balances on wallets, recharge_numbers, bank_accounts (preserve metadata & commissions)
+  for (const colName of ACCOUNT_COLLECTIONS_TO_ZERO) {
+    const snap = await getDocs(collection(db, colName));
+    for (const d of snap.docs) {
+      const data = d.data();
+      const zeroPatch: Record<string, unknown> = {
+        balance: 0,
+        openingBalance: 0,
+        updatedAt: serverTimestamp(),
+      };
+      if (data && 'initialBalance' in data) {
+        zeroPatch.initialBalance = 0;
+      }
+      if (data && 'currentBalance' in data) {
+        zeroPatch.currentBalance = 0;
+      }
+      ops.push((batch) => {
+        batch.update(d.ref, zeroPatch);
+      });
+    }
+  }
+
+  // 2. Delete all history / transaction documents across all 10 collections
+  for (const colName of HISTORY_COLLECTIONS_TO_CLEAR) {
+    const snap = await getDocs(collection(db, colName));
+    for (const d of snap.docs) {
+      ops.push((batch) => {
+        batch.delete(d.ref);
+      });
+    }
+  }
+
+  // Commit zeroing & deletions in safe chunks (<= 400 ops each)
+  if (ops.length > 0) {
+    await commitChunkedBatchOps(ops);
+  }
+
+  // 3. Permanently mark one-time reset completed on settings/shop (zero initial due/payable)
+  const resetAtMs = Date.now();
+  await setDoc(
+    settingsRef,
+    {
+      ownerUid: user.uid,
+      initialDueReceivable: 0,
+      initialPayable: 0,
+      oneTimeDataResetCompleted: true,
+      oneTimeDataResetAt: serverTimestamp(),
+      oneTimeDataResetAtMs: resetAtMs,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+
+  return { resetAtMs };
+}
+

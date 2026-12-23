@@ -333,6 +333,8 @@ export interface ShopSettings {
   numeralMode: NumeralMode;
   initialDueReceivable: number;
   initialPayable: number;
+  oneTimeDataResetCompleted?: boolean;
+  oneTimeDataResetAt?: number | null;
 }
 
 export interface WalletDailyBreakdown {
